@@ -1,4 +1,4 @@
-import { load } from 'cheerio';
+import { defaultTreeAdapter as tree, parse, type DefaultTreeAdapterTypes } from 'parse5';
 import type { PropertyType, Operation, RawListing } from '@imovi/shared';
 import { mapPropertyType } from '../core/parse-utils.js';
 import type { ParseContext } from '../zap/parser.js';
@@ -172,15 +172,33 @@ function extractNeighborhoodFromUrl(url: string, city: string): string | undefin
   }
 }
 
+/** Percorre em ordem de documento, sem recursão: o HTML vem de terceiros. */
+function* walk(root: DefaultTreeAdapterTypes.Node): Generator<DefaultTreeAdapterTypes.Node> {
+  const stack = [root];
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    yield node;
+    // O parse5 guarda os filhos de <template> em `content`, não em `childNodes`.
+    if ('content' in node) stack.push(node.content);
+    if ('childNodes' in node) {
+      for (let i = node.childNodes.length - 1; i >= 0; i -= 1) stack.push(node.childNodes[i]!);
+    }
+  }
+}
+
 function extractNeighborhoodFromDom(html: string): string[] {
-  const $ = load(html);
   const labels: string[] = [];
-  $('[data-cy="rp-cardProperty-location-txt"]').each((_, el) => {
-    const text = $(el).text().trim();
-    if (!text) return;
+  for (const node of walk(parse(html))) {
+    if (!tree.isElementNode(node)) continue;
+    const isLocation = node.attrs.some(
+      (a) => a.name === 'data-cy' && a.value === 'rp-cardProperty-location-txt',
+    );
+    if (!isLocation) continue;
+
+    let text = '';
+    for (const child of walk(node)) if (tree.isTextNode(child)) text += child.value;
     const neighborhood = text.split(',')[0]?.trim();
     if (neighborhood) labels.push(neighborhood);
-  });
+  }
   return labels;
 }
 
